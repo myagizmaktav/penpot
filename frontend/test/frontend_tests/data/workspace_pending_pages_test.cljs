@@ -13,6 +13,7 @@
    [app.main.repo :as rp]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
+   [frontend-tests.helpers.async :as async]
    [frontend-tests.helpers.mock :as mock]
    [potok.v2.core :as ptk]))
 
@@ -59,14 +60,15 @@
                                         page-b pointer-b}}}]
     (await
      (mock/with-mocks*
-       {rp/cmd! (fn [_ {:keys [fragment-id]}]
+       {rp/cmd! (mock/stub (fn [_ {:keys [fragment-id]}]
                   (swap! requested conj fragment-id)
-                  (rx/of {:data {:id page-a}}))}
-       (mock/await-rx
+                  (rx/of {:data {:id page-a}})))}
+       (await
+        (async/->promise
         (->> (fpmap/resolve-file file [page-a])
              (rx/tap (fn [file]
                        (t/is (= [@pointer-a] @requested))
                        (t/is (= {:id page-a}
                                 (get-in file [:data :pages-index page-a])))
                        (t/is (t-transit/pointer?
-                              (get-in file [:data :pages-index page-b])))))))))))
+                              (get-in file [:data :pages-index page-b]))))))))))))
