@@ -11,23 +11,40 @@
    [app.main.repo :as rp]
    [beicon.v2.core :as rx]))
 
+(defn- resolve-pointer
+  [file-id [key val :as kv]]
+  (if (t/pointer? val)
+    (->> (rp/cmd! :get-file-fragment {:file-id file-id :fragment-id @val})
+         (rx/map #(get % :data))
+         (rx/map #(vector key %)))
+    (rx/of kv)))
+
+(defn- resolve-pointers
+  [file-id coll]
+  (->> (rx/from (seq coll))
+       (rx/merge-map (partial resolve-pointer file-id))
+       (rx/reduce conj {})))
+
+(defn resolve-pages
+  "Resolves the pages of a pages index, emitting a `[page-id page]` pair
+  as soon as each one arrives."
+  [file-id pages-index]
+  (->> (rx/from (seq pages-index))
+       (rx/merge-map (partial resolve-pointer file-id))))
+
 (defn resolve-file
-  [{:keys [id data] :as file}]
-  (letfn [(resolve-pointer [[key val :as kv]]
-            (if (t/pointer? val)
-              (->> (rp/cmd! :get-file-fragment {:file-id id :fragment-id @val})
-                   (rx/map #(get % :data))
-                   (rx/map #(vector key %)))
-              (rx/of kv)))
-
-          (resolve-pointers [coll]
-            (->> (rx/from (seq coll))
-                 (rx/merge-map resolve-pointer)
-                 (rx/reduce conj {})))]
-
-    (->> (rx/zip (resolve-pointers data)
-                 (resolve-pointers (:pages-index data)))
-         (rx/take 1)
-         (rx/map (fn [[data pages-index]]
-                   (let [data (assoc data :pages-index pages-index)]
-                     (assoc file :data data)))))))
+  "Resolves every pointer of the file data. When `page-ids` is given only
+  those pages are resolved; the rest stay in the pages index as pointers."
+  ([file]
+   (resolve-file file nil))
+  ([{:keys [id data] :as file} page-ids]
+   (let [pages-index (:pages-index data)
+         wanted      (if page-ids
+                       (select-keys pages-index page-ids)
+                       pages-index)]
+     (->> (rx/zip (resolve-pointers id data)
+                  (resolve-pointers id wanted))
+          (rx/take 1)
+          (rx/map (fn [[data resolved]]
+                    (let [data (assoc data :pages-index (merge pages-index resolved))]
+                      (assoc file :data data))))))))

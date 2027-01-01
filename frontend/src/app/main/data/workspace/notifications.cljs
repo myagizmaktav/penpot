@@ -23,6 +23,7 @@
    [app.main.data.workspace.edition :as dwe]
    [app.main.data.workspace.layout :as dwly]
    [app.main.data.workspace.libraries :as dwl]
+   [app.main.data.workspace.pending-pages :as dwpp]
    [app.main.data.workspace.texts :as dwt]
    [app.main.router :as rt]
    [app.util.globals :refer [global]]
@@ -262,18 +263,22 @@
     (-deref [_] {:changes changes})
 
     ptk/WatchEvent
-    (watch [_ _ _]
-      ;; The commit event is responsible to apply the data localy
-      ;; and update the persistence internal state with the updated
-      ;; file-revn
+    (watch [_ state _]
+      ;; A change may touch a page that has not arrived yet, so it waits
+      ;; for the whole file
+      (if (dwpp/loading? state file-id)
+        (rx/of (dwpp/queue-change file-id msg))
 
-      (rx/of (dch/commit {:file-id file-id
-                          :file-revn revn
-                          :file-vern vern
-                          :save-undo? false
-                          :source :remote
-                          :redo-changes (vec changes)
-                          :undo-changes []})))))
+        ;; The commit event is responsible to apply the data localy
+        ;; and update the persistence internal state with the updated
+        ;; file-revn
+        (rx/of (dch/commit {:file-id file-id
+                            :file-revn revn
+                            :file-vern vern
+                            :save-undo? false
+                            :source :remote
+                            :redo-changes (vec changes)
+                            :undo-changes []}))))))
 
 (defn handle-file-deleted
   [{:keys [file-id] :as msg}]
