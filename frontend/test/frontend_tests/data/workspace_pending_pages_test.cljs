@@ -61,14 +61,14 @@
     (await
      (mock/with-mocks*
        {rp/cmd! (mock/stub (fn [_ {:keys [fragment-id]}]
-                  (swap! requested conj fragment-id)
-                  (rx/of {:data {:id page-a}})))}
+                             (swap! requested conj fragment-id)
+                             (rx/of {:data {:id page-a}})))}
        (await
         (async/->promise
-        (->> (fpmap/resolve-file file [page-a])
-             (rx/tap (fn [file]
-                       (t/is (= [@pointer-a] @requested))
-                       (t/is (= {:id page-a}
-                                (get-in file [:data :pages-index page-a])))
-                       (t/is (t-transit/pointer?
-                              (get-in file [:data :pages-index page-b]))))))))))))
+         (->> (fpmap/resolve-file file [page-a])
+              (rx/tap (fn [file]
+                        (t/is (= [@pointer-a] @requested))
+                        (t/is (= {:id page-a}
+                                 (get-in file [:data :pages-index page-a])))
+                        (t/is (t-transit/pointer?
+                               (get-in file [:data :pages-index page-b]))))))))))))

@@ -58,9 +58,9 @@
    [app.main.data.workspace.libraries :as dwl]
    [app.main.data.workspace.notifications :as dwn]
    [app.main.data.workspace.pages :as dwpg]
-   [app.main.data.workspace.pending-pages :as dwpp]
    [app.main.data.workspace.path :as dwdp]
    [app.main.data.workspace.path.shapes-to-path :as dwps]
+   [app.main.data.workspace.pending-pages :as dwpp]
    [app.main.data.workspace.selection :as dws]
    [app.main.data.workspace.shape-layout :as dwsl]
    [app.main.data.workspace.shapes :as dwsh]
@@ -675,6 +675,7 @@
           (dissoc
            :current-file-id
            :workspace-pending-pages
+           :workspace-ready
            :workspace-editor-state
            :workspace-wasm-editor-styles
            :workspace-media-objects
