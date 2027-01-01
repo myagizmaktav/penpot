@@ -378,14 +378,35 @@
            (rx/empty))
          (rx/of (dp/check-open-plugin)))))))
 
+(def ^:private pending-pages-gap-ms 100)
+
+(defn- page-drawn
+  "Emits once, when the renderer has received the current page or, if that
+  is never notified, after `timeout-ms`."
+  [timeout-ms]
+  (->> (rx/merge
+        (rx/from-event ug/document "penpot:wasm:set-objects")
+        (->> (rx/of :timeout)
+             (rx/delay timeout-ms)))
+       (rx/take 1)))
+
 (defn- fetch-pending-pages
+  "Downloads the remaining pages once the visible one is on screen: decoding
+  them blocks the main thread, so starting earlier delays the first paint."
   [file-id pending]
   (ptk/reify ::fetch-pending-pages
     ptk/WatchEvent
-    (watch [_ _ stream]
-      (let [stopper-s (rx/filter (ptk/type? ::finalize-workspace) stream)]
+    (watch [_ state stream]
+      (let [stopper-s  (rx/filter (ptk/type? ::finalize-workspace) stream)
+            ;; The SVG renderer does not notify when it has drawn
+            timeout-ms (if (features/active-feature? state "render-wasm/v1")
+                         20000
+                         3000)]
         (->> (rx/concat
-              (->> (fpmap/resolve-pages file-id pending)
+              (->> (page-drawn timeout-ms)
+                   (rx/merge-map
+                    (fn [_]
+                      (fpmap/resolve-pages file-id pending pending-pages-gap-ms)))
                    (rx/map (fn [[page-id page]]
                              (dwpp/page-loaded file-id page-id page))))
               (rx/of (pages-loaded file-id)))

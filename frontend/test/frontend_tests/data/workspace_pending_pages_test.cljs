@@ -25,6 +25,8 @@
   (let [data {:pages [page-a page-b]
               :pages-index {page-a :a page-b :b}}]
     (t/is (= page-b (dwpp/initial-page-id data page-b)))
+    (t/is (= page-b (dwpp/initial-page-id data (str page-b))))
+    (t/is (= page-a (dwpp/initial-page-id data "not-a-uuid")))
     (t/is (= page-a (dwpp/initial-page-id data nil)))
     (t/is (= page-a (dwpp/initial-page-id data (uuid/next))))))
 

@@ -11,15 +11,19 @@
   While any page is pending the file data is incomplete, so local edits
   are refused and remote changes are queued until every page arrived."
   (:require
+   [app.common.uuid :as uuid]
    [potok.v2.core :as ptk]))
 
 (defn initial-page-id
   "The page to load first: the requested one when the file has it,
-  otherwise the first page of the file."
+  otherwise the first page of the file. Route params carry the requested
+  id as a string."
   [data requested-id]
-  (if (contains? (:pages-index data) requested-id)
-    requested-id
-    (first (:pages data))))
+  (let [requested-id (cond-> requested-id
+                       (string? requested-id) uuid/parse*)]
+    (if (contains? (:pages-index data) requested-id)
+      requested-id
+      (first (:pages data)))))
 
 (defn loading?
   "True while the file `file-id` still has pages pending."

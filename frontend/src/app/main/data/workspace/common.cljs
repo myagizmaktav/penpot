@@ -8,6 +8,7 @@
   (:require
    [app.common.logging :as log]
    [app.main.data.profile :as du]
+   [app.main.data.workspace.pending-pages :as dwpp]
    [app.main.data.workspace.layout :as dwl]
    [beicon.v2.core :as rx]
    [potok.v2.core :as ptk]))
@@ -74,7 +75,10 @@
   (ptk/reify ::set-workspace-read-only
     ptk/UpdateEvent
     (update [_ state]
-      (update state :workspace-global assoc :read-only? read-only?))
+      ;; Edits stay refused while pages are still downloading
+      (let [read-only? (or read-only?
+                           (dwpp/loading? state (:current-file-id state)))]
+        (update state :workspace-global assoc :read-only? read-only?)))
 
     ptk/WatchEvent
     (watch [_ _ _]

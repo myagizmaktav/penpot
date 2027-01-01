@@ -27,11 +27,16 @@
        (rx/reduce conj {})))
 
 (defn resolve-pages
-  "Resolves the pages of a pages index, emitting a `[page-id page]` pair
-  as soon as each one arrives."
-  [file-id pages-index]
-  (->> (rx/from (seq pages-index))
-       (rx/merge-map (partial resolve-pointer file-id))))
+  "Resolves the pages of a pages index one after another, emitting a
+  `[page-id page]` pair for each. The `gap-ms` pause before every page
+  lets the browser paint and handle input between two decodes."
+  [file-id pages-index gap-ms]
+  (->> (seq pages-index)
+       (map (fn [page]
+              (->> (rx/of page)
+                   (rx/delay gap-ms)
+                   (rx/merge-map (partial resolve-pointer file-id)))))
+       (apply rx/concat)))
 
 (defn resolve-file
   "Resolves every pointer of the file data. When `page-ids` is given only
