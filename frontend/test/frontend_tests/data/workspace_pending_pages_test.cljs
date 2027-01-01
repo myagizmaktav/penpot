@@ -70,5 +70,6 @@
                         (t/is (= [@pointer-a] @requested))
                         (t/is (= {:id page-a}
                                  (get-in file [:data :pages-index page-a])))
-                        (t/is (t-transit/pointer?
-                               (get-in file [:data :pages-index page-b]))))))))))))
+                        ;; A pointer left behind would reach the UI as a page
+                        (t/is (not (contains? (get-in file [:data :pages-index])
+                                              page-b))))))))))))

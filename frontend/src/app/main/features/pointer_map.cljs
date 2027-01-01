@@ -7,6 +7,7 @@
 (ns app.main.features.pointer-map
   "A frontend specific helpers for work with pointer-map feature"
   (:require
+   [app.common.data :as d]
    [app.common.transit :as t]
    [app.main.repo :as rp]
    [beicon.v2.core :as rx]))
@@ -34,17 +35,18 @@
 
 (defn resolve-file
   "Resolves every pointer of the file data. When `page-ids` is given only
-  those pages are resolved; the rest stay in the pages index as pointers."
+  those pages are resolved and the rest are left out of the pages index."
   ([file]
    (resolve-file file nil))
   ([{:keys [id data] :as file} page-ids]
    (let [pages-index (:pages-index data)
          wanted      (if page-ids
-                       (select-keys pages-index page-ids)
+                       (into (d/removem (comp t/pointer? val) pages-index)
+                             (select-keys pages-index page-ids))
                        pages-index)]
      (->> (rx/zip (resolve-pointers id data)
                   (resolve-pointers id wanted))
           (rx/take 1)
           (rx/map (fn [[data resolved]]
-                    (let [data (assoc data :pages-index (merge pages-index resolved))]
+                    (let [data (assoc data :pages-index resolved)]
                       (assoc file :data data))))))))
