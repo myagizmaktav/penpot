@@ -29,7 +29,8 @@
            (st/emit! :interrupt
                      (dw/set-options-mode :design)
                      (dwc/set-workspace-read-only false))))
-        render-context-lost? (mf/deref refs/render-context-lost?)]
+        render-context-lost? (mf/deref refs/render-context-lost?)
+        pages-pending?       (mf/deref refs/workspace-pages-pending?)]
     [:div {:class (stl/css :viewport-actions)}
      [:div {:class (stl/css :viewport-actions-container)}
       [:div {:class (stl/css :viewport-actions-title)}
@@ -38,9 +39,12 @@
          :content (if render-context-lost?
                     (tr "workspace.top-bar.webgl-context-lost")
                     (tr "workspace.top-bar.view-only"))}]]
-      (if render-context-lost?
+      (cond
+        render-context-lost?
         [:> button* {:variant "primary" :on-click (fn [] (js/location.reload))}
          (tr "workspace.top-bar.webgl-context-lost.reload")]
+
+        (not pages-pending?)
         [:> button* {:on-click on-close}
          (tr "workspace.top-bar.read-only.done")])]]))
 

@@ -1818,12 +1818,39 @@
          :text-font-state font-state-acc
          :next-index end-index}))))
 
+(def ^:private ^:const PREVIEW_MIN_INTERVAL_MS 300)
+(def ^:private ^:const PREVIEW_MAX_WAIT_MS 200)
+
+(defn- wait-preview-painted
+  "Give the browser a frame to show a preview. The timeout keeps the load going
+   on hidden tabs, where animation frames do not fire."
+  []
+  (p/race [(p/create (fn [resolve _] (timers/raf (fn [_] (resolve nil)))))
+           (p/delay PREVIEW_MAX_WAIT_MS)]))
+
+(defn- render-preview-of-loaded!
+  "Draws the shapes uploaded so far, in the middle of a bulk load."
+  [text-ids]
+  (h/call wasm/internal-module "_end_loading")
+  (try
+    (when (seq text-ids)
+      (update-text-layouts text-ids))
+    (render-sync)
+    (end-page-transition!)
+    (finally
+      (h/call wasm/internal-module "_begin_loading"))))
+
 (defn- set-objects-async
   "Asynchronously process shapes in time-budgeted chunks, yielding to the
    browser between chunks so the UI stays responsive.
+   When `progressive?` is true, the shapes loaded so far are drawn while the
+   rest is still being uploaded.
    Returns a promise that resolves when all shapes are processed."
-  [shapes render-callback on-shapes-ready]
-  (let [total-shapes (count shapes)]
+  [shapes render-callback on-shapes-ready progressive?]
+  (let [total-shapes (count shapes)
+        ;; Where the last preview stopped and when the next one is due
+        previewed    (volatile! 0)
+        next-preview (volatile! 0)]
     (p/create
      (fn [resolve _reject]
        (letfn [(process-next-chunk [index thumbnails-acc full-acc text-font-state-acc]
@@ -1833,7 +1860,22 @@
                          (process-shapes-chunk shapes index
                                                thumbnails-acc full-acc text-font-state-acc)]
                      ;; Yield to browser, then continue with next chunk
-                     (-> (yield-to-browser)
+                     (-> (if (and progressive?
+                                  (< next-index total-shapes)
+                                  (wasm/live?)
+                                  (>= (js/performance.now) @next-preview))
+                           (let [start (js/performance.now)]
+                             (render-preview-of-loaded!
+                              (into []
+                                    (comp (filter cfh/text-shape?) (map :id))
+                                    (subvec shapes @previewed next-index)))
+                             (vreset! previewed next-index)
+                             ;; Keep previews under about a fifth of the load time
+                             (let [end (js/performance.now)]
+                               (vreset! next-preview
+                                        (+ end (max PREVIEW_MIN_INTERVAL_MS (* 4 (- end start))))))
+                             (wait-preview-painted))
+                           (yield-to-browser))
                          (p/then (fn [_]
                                    (process-next-chunk next-index thumbnails full text-font-state)))))
                    ;; All chunks done - finalize
@@ -1862,6 +1904,10 @@
                          (let [text-ids (into [] (comp (filter cfh/text-shape?) (map :id)) shapes)]
                            (when (seq text-ids)
                              (update-text-layouts text-ids)))
+                         ;; Previews cached tiles that miss later shapes, and
+                         ;; only a full rebuild drops them.
+                         (when (pos? @previewed)
+                           (render-sync))
                          (if render-callback
                            (render-callback)
                            (request-render "set-objects-complete"))
@@ -2010,6 +2056,18 @@
             (keep #(get objects %))
             all-ordered-ids))))
 
+(defn- shapes-in-layer-order
+  "Like `shapes-in-tree-order`, but visits the top level shapes as the layers
+   panel lists them (first listed, first loaded). Parents still come before
+   their children."
+  [objects]
+  (if-let [root (get objects uuid/zero)]
+    (into [root]
+          (comp (mapcat #(cfh/get-children-ids-with-self objects %))
+                (keep #(get objects %)))
+          (reverse (:shapes root)))
+    (shapes-in-tree-order objects)))
+
 (defn set-objects
   "Set all shape objects for rendering.
 
@@ -2019,15 +2077,22 @@
    on-shapes-ready is an optional callback invoked right after shapes are
    loaded into WASM (and tiles rebuilt for async). It fires before image
    loading begins, allowing callers to reveal the page content during
-   transitions."
+   transitions.
+
+   With `progressive?` the top level shapes are loaded in layers panel order
+   and drawn as they arrive."
   ([objects]
    (set-objects objects nil nil false))
   ([objects render-callback]
    (set-objects objects render-callback nil false))
   ([objects render-callback on-shapes-ready force-sync]
+   (set-objects objects render-callback on-shapes-ready force-sync false))
+  ([objects render-callback on-shapes-ready force-sync progressive?]
    (when (wasm/live?)
      (perf/begin-measure "set-objects")
-     (let [shapes (shapes-in-tree-order objects)
+     (let [shapes (if progressive?
+                    (shapes-in-layer-order objects)
+                    (shapes-in-tree-order objects))
            total-shapes (count shapes)]
        (if (or force-sync (< total-shapes ASYNC_THRESHOLD))
          (set-objects-sync shapes render-callback on-shapes-ready)
@@ -2038,7 +2103,7 @@
            ;;  (when-not on-shapes-ready
            ;;    (h/call wasm/internal-module "_render_loading_overlay"))
            (try
-             (-> (set-objects-async shapes render-callback on-shapes-ready)
+             (-> (set-objects-async shapes render-callback on-shapes-ready progressive?)
                  (p/catch (fn [error]
                             (h/call wasm/internal-module "_end_loading")
                             (end-shapes-loading!)
@@ -2253,7 +2318,7 @@
 
 (defn initialize-viewport
   [base-objects zoom vbox &
-   {:keys [background background-opacity on-render on-shapes-ready force-sync]
+   {:keys [background background-opacity on-render on-shapes-ready force-sync progressive?]
     :or {background-opacity 1}}]
   (when (wasm/live?)
     (let [rgba (when background (sr-clr/hex->u32argb background background-opacity))
@@ -2264,7 +2329,7 @@
       (when rgba (h/call wasm/internal-module "_set_canvas_background" rgba))
       (h/call wasm/internal-module "_set_view" zoom (- (:x vbox)) (- (:y vbox)))
       (h/call wasm/internal-module "_init_shapes_pool" total-shapes)
-      (set-objects base-objects on-render on-shapes-ready force-sync))))
+      (set-objects base-objects on-render on-shapes-ready force-sync progressive?))))
 
 (defn- run-resource-callbacks!
   [entries]

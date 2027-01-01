@@ -542,6 +542,7 @@
             ;; is set.
             (wasm.api/initialize-viewport base-objects zoom vbox
                                           :background background
+                                          :progressive? true
                                           :on-shapes-ready
                                           (fn []
                                             ;; The target page's shapes are now loaded; arm

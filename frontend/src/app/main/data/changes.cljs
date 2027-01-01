@@ -16,6 +16,7 @@
    [app.common.uuid :as uuid]
    [app.main.data.event :as ev]
    [app.main.data.helpers :as dsh]
+   [app.main.data.workspace.pending-pages :as dwpp]
    [app.main.features :as features]
    [app.main.worker :as mw]
    [app.render-wasm.api :as wasm.api]
@@ -249,8 +250,10 @@
         ;; this when creating commits so previously queued edits can still save.
         ;; Refusals answer with an empty stream (never nil) so callers can
         ;; uniformly subscribe and observe termination.
+        ;; Pages that are still loading would miss the edit
         (if (and (:can-edit permissions)
-                 (not (dm/get-in state [:workspace-global :preview-id])))
+                 (not (dm/get-in state [:workspace-global :preview-id]))
+                 (not (dwpp/loading? state file-id)))
           (do
             (log/trace :hint "commit-changes" :redo-changes redo-changes)
             (let [selected (dm/get-in state [:workspace-local :selected])]

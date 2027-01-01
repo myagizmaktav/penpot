@@ -60,6 +60,7 @@
    [app.main.data.workspace.pages :as dwpg]
    [app.main.data.workspace.path :as dwdp]
    [app.main.data.workspace.path.shapes-to-path :as dwps]
+   [app.main.data.workspace.pending-pages :as dwpp]
    [app.main.data.workspace.selection :as dws]
    [app.main.data.workspace.shape-layout :as dwsl]
    [app.main.data.workspace.shapes :as dwsh]
@@ -140,15 +141,17 @@
        (rx/reduce conj {})))
 
 (defn- resolve-file
-  [file]
-  (log/inf :hint "resolve file"
-           :file-id (str (:id file))
-           :features (str/join " " (:features file)))
-  (->> (fpmap/resolve-file file)
-       (rx/map :data)
-       (rx/map
-        (fn [data]
-          (assoc file :data (d/removem (comp t/pointer? val) data))))))
+  ([file]
+   (resolve-file file nil))
+  ([file page-ids]
+   (log/inf :hint "resolve file"
+            :file-id (str (:id file))
+            :features (str/join " " (:features file)))
+   (->> (fpmap/resolve-file file page-ids)
+        (rx/map :data)
+        (rx/map
+         (fn [data]
+           (assoc file :data (d/removem (comp t/pointer? val) data)))))))
 
 (defn- check-libraries-synchronization
   [file-id libraries]
@@ -257,9 +260,12 @@
           (assoc :workspace-ready file-id)))
 
     ptk/WatchEvent
-    (watch [_ _ _]
-      (rx/of (dp/check-open-plugin)
-             (fdf/fix-deleted-fonts-for-local-library file-id)))))
+    (watch [_ state _]
+      ;; Both need the whole file; `pages-loaded` runs them otherwise
+      (if (dwpp/loading? state file-id)
+        (rx/empty)
+        (rx/of (dp/check-open-plugin)
+               (fdf/fix-deleted-fonts-for-local-library file-id))))))
 
 (defn- compute-shape-stats
   "Compute shape statistics in a single pass over pages-index.
@@ -331,7 +337,7 @@
           file)))))
 
 (defn- bundle-fetched
-  [{:keys [file file-id thumbnails] :as bundle}]
+  [{:keys [file file-id thumbnails pending] :as bundle}]
   (ptk/reify ::bundle-fetched
     IDeref
     (-deref [_] bundle)
@@ -342,7 +348,69 @@
       (let [file (restore-pending-changes state file)]
         (-> state
             (assoc :thumbnails (d/update-vals thumbnails (fn [uri] {:uri uri :rendered-at nil})))
-            (update :files assoc file-id file))))))
+            (update :files assoc file-id file)
+            (dwpp/start file-id (keys pending)))))))
+
+(defn- finish-loading
+  []
+  (ptk/reify ::finish-loading
+    ptk/UpdateEvent
+    (update [_ state]
+      (dwpp/finish state))))
+
+(defn- pages-loaded
+  "Emitted once the last pending page arrived: leaves the read-only mode,
+  applies the remote changes received in the meantime and runs what needs
+  the whole file."
+  [file-id]
+  (ptk/reify ::pages-loaded
+    ptk/WatchEvent
+    (watch [_ state _]
+      (let [changes (dm/get-in state [:workspace-pending-pages :changes])
+            page-id (:current-page-id state)]
+        (rx/concat
+         (rx/of (finish-loading))
+         (rx/from (mapv dwn/handle-file-change changes))
+         (rx/of (fdf/fix-deleted-fonts-for-local-library file-id))
+         ;; Refused while the file was loading, so run it again
+         (if page-id
+           (rx/of (fdf/fix-deleted-fonts-for-page file-id page-id))
+           (rx/empty))
+         (rx/of (dp/check-open-plugin)))))))
+
+(def ^:private pending-pages-gap-ms 100)
+
+(defn- page-drawn
+  "Emits once, when the renderer has received the current page or, if that
+  is never notified, after `timeout-ms`."
+  [timeout-ms]
+  (->> (rx/merge
+        (rx/from-event ug/document "penpot:wasm:set-objects")
+        (->> (rx/of :timeout)
+             (rx/delay timeout-ms)))
+       (rx/take 1)))
+
+(defn- fetch-pending-pages
+  "Downloads the remaining pages once the visible one is on screen: decoding
+  them blocks the main thread, so starting earlier delays the first paint."
+  [file-id pending]
+  (ptk/reify ::fetch-pending-pages
+    ptk/WatchEvent
+    (watch [_ state stream]
+      (let [stopper-s  (rx/filter (ptk/type? ::finalize-workspace) stream)
+            ;; The SVG renderer does not notify when it has drawn
+            timeout-ms (if (features/active-feature? state "render-wasm/v1")
+                         20000
+                         3000)]
+        (->> (rx/concat
+              (->> (page-drawn timeout-ms)
+                   (rx/merge-map
+                    (fn [_]
+                      (fpmap/resolve-pages file-id pending pending-pages-gap-ms)))
+                   (rx/map (fn [[page-id page]]
+                             (dwpp/page-loaded file-id page-id page))))
+              (rx/of (pages-loaded file-id)))
+             (rx/take-until stopper-s))))))
 
 (defn zoom-to-frame
   []
@@ -366,7 +434,7 @@
   [file-id features]
   (ptk/reify ::fetch-bundle
     ptk/WatchEvent
-    (watch [_ _ stream]
+    (watch [_ state stream]
       (log/debug :hint "fetch bundle" :file-id (dm/str file-id))
 
       (let [stopper-s (rx/filter (ptk/type? ::finalize-workspace) stream)]
@@ -375,14 +443,31 @@
              (rx/take 1)
              (rx/mapcat
               (fn [[file thumbnails]]
-                (->> (resolve-file file)
-                     (rx/map (fn [file]
-                               (log/trace :hint "file resolved" :file-id file-id)
-                               {:file file
-                                :file-id file-id
-                                :features features
-                                :thumbnails thumbnails})))))
-             (rx/map bundle-fetched)
+                (let [;; Queued local edits may touch any page, and a
+                      ;; reload keeps the user working, so both of them
+                      ;; need the whole file.
+                      partial? (and (nil? (:workspace-ready state))
+                                    (empty? (dps/pending-file-changes state file)))
+                      page-id  (dwpp/initial-page-id (:data file)
+                                                     (:page-id (rt/get-params state)))
+                      pending  (if partial?
+                                 (into {}
+                                       (filter (comp t/pointer? val))
+                                       (dissoc (:pages-index (:data file)) page-id))
+                                 {})]
+                  (->> (resolve-file file (when partial? [page-id]))
+                       (rx/map (fn [file]
+                                 (log/trace :hint "file resolved" :file-id file-id)
+                                 {:file file
+                                  :file-id file-id
+                                  :features features
+                                  :pending pending
+                                  :thumbnails thumbnails}))))))
+             (rx/mapcat
+              (fn [{:keys [pending] :as bundle}]
+                (cond-> (rx/of (bundle-fetched bundle))
+                  (seq pending)
+                  (rx/concat (rx/of (fetch-pending-pages file-id pending))))))
              (rx/take-until stopper-s))))))
 
 (defn initialize-file
@@ -610,6 +695,8 @@
           ;; FIXME: revisit
           (dissoc
            :current-file-id
+           :workspace-pending-pages
+           :workspace-ready
            :workspace-editor-state
            :workspace-wasm-editor-styles
            :workspace-media-objects
