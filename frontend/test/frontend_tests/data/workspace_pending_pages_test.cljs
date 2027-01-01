@@ -69,4 +69,4 @@
                        (t/is (= {:id page-a}
                                 (get-in file [:data :pages-index page-a])))
                        (t/is (t-transit/pointer?
-                              (get-in file [:data :pages-index page-b]))))))))))))
+                              (get-in file [:data :pages-index page-b])))))))))))
